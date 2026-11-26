@@ -769,3 +769,84 @@ fn the_view_window_never_exceeds_the_line_cap() {
         assert!(view.lines.len() <= MAX_VISIBLE_LINES);
     }
 }
+
+#[test]
+fn cap_paste_leaves_a_short_paste_untouched() {
+    let (kept, dropped) = cap_paste("echo hi\r\n");
+
+    assert_eq!(kept, "echo hi\r\n");
+    assert_eq!(dropped, PasteTruncation::default());
+}
+
+#[test]
+fn cap_paste_keeps_an_empty_paste_empty() {
+    let (kept, dropped) = cap_paste("");
+
+    assert_eq!(kept, "");
+    assert_eq!(dropped, PasteTruncation::default());
+}
+
+#[test]
+fn cap_paste_truncates_at_the_byte_cap() {
+    let text = "a".repeat(MAX_PTY_PASTE_BYTES + 100);
+
+    let (kept, dropped) = cap_paste(&text);
+
+    assert_eq!(kept.len(), MAX_PTY_PASTE_BYTES);
+    assert_eq!(dropped.dropped_bytes, 100);
+    assert_eq!(dropped.dropped_lines, 0);
+}
+
+#[test]
+fn cap_paste_cuts_on_a_character_boundary() {
+    let mut text = "a".repeat(MAX_PTY_PASTE_BYTES - 1);
+    text.push('é');
+    text.push_str("tail");
+
+    let (kept, dropped) = cap_paste(&text);
+
+    assert_eq!(kept.len(), MAX_PTY_PASTE_BYTES - 1);
+    assert!(kept.chars().all(|ch| ch == 'a'));
+    assert_eq!(dropped.dropped_bytes, text.len() - kept.len());
+    assert_eq!(dropped.dropped_lines, 0);
+}
+
+#[test]
+fn cap_paste_truncates_at_the_line_cap() {
+    let text = "x\n".repeat(MAX_PTY_PASTE_LINES + 10);
+
+    let (kept, dropped) = cap_paste(&text);
+
+    assert_eq!(kept.matches('\n').count(), MAX_PTY_PASTE_LINES - 1);
+    // The 512th retained line is partial: its break is the first dropped byte.
+    assert_eq!(kept.len(), 2 * (MAX_PTY_PASTE_LINES - 1) + 1);
+    assert!(text[kept.len()..].starts_with('\n'));
+    assert_eq!(dropped.dropped_bytes, text.len() - kept.len());
+    assert_eq!(dropped.dropped_lines, newline_count(&text[kept.len()..]));
+}
+
+#[test]
+fn cap_paste_counts_crlf_as_one_line() {
+    let text = "x\r\n".repeat(MAX_PTY_PASTE_LINES + 2);
+
+    let (kept, dropped) = cap_paste(&text);
+
+    assert_eq!(kept.matches("\r\n").count(), MAX_PTY_PASTE_LINES - 1);
+    assert!(kept.ends_with('x'));
+    assert!(text[kept.len()..].starts_with("\r\n"));
+    assert_eq!(dropped.dropped_bytes, text.len() - kept.len());
+    assert_eq!(dropped.dropped_lines, newline_count(&text[kept.len()..]));
+}
+
+#[test]
+fn cap_paste_does_not_leave_a_dangling_cr() {
+    let mut text = "a".repeat(MAX_PTY_PASTE_BYTES - 1);
+    text.push_str("\r\nrest");
+
+    let (kept, dropped) = cap_paste(&text);
+
+    assert_eq!(kept.len(), MAX_PTY_PASTE_BYTES - 1);
+    assert!(!kept.ends_with('\r'));
+    assert!(text[kept.len()..].starts_with("\r\n"));
+    assert_eq!(dropped.dropped_bytes, text.len() - kept.len());
+}

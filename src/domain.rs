@@ -6,9 +6,11 @@
 pub mod block;
 pub mod editor;
 pub mod keymap;
+pub mod mouse;
 pub mod output;
 pub mod pty;
 pub mod rows;
+pub mod screen;
 pub mod semantic;
 pub mod size;
 pub mod terminal_surface;

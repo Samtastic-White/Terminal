@@ -2,6 +2,8 @@
 
 use super::*;
 
+use crate::domain::mouse::{MouseEncoding, MouseMode};
+
 fn named(key: NamedKey) -> KeyChord {
     KeyChord {
         token: KeyToken::Named(key),
@@ -307,4 +309,117 @@ fn function_and_unknown_keys_have_no_conversion() {
     for name in ["f1", "f12", "media", "", "F5"] {
         assert_eq!(NamedKey::from_name(name), None, "{name}");
     }
+}
+
+#[test]
+fn private_modes_apply_and_clear_individually() {
+    let mut modes = TerminalModes::default();
+
+    assert!(modes.apply_private_mode(1, true));
+    assert!(modes.app_cursor());
+    assert!(modes.apply_private_mode(1, false));
+    assert!(!modes.app_cursor());
+
+    assert!(modes.apply_private_mode(2004, true));
+    assert!(modes.bracketed_paste());
+    assert!(modes.apply_private_mode(2004, false));
+    assert!(!modes.bracketed_paste());
+
+    assert!(modes.apply_private_mode(1049, true));
+    assert!(modes.alternate_screen());
+    assert!(modes.apply_private_mode(1049, false));
+    assert!(!modes.alternate_screen());
+
+    assert!(modes.apply_private_mode(1007, true));
+    assert!(modes.alternate_scroll());
+    assert!(modes.apply_private_mode(1007, false));
+    assert!(!modes.alternate_scroll());
+}
+
+#[test]
+fn mouse_modes_replace_each_other_and_clear_only_when_active() {
+    let mut modes = TerminalModes::default();
+    assert_eq!(modes.mouse_mode(), MouseMode::Off);
+
+    assert!(modes.apply_private_mode(9, true));
+    assert_eq!(modes.mouse_mode(), MouseMode::X10);
+    assert!(modes.apply_private_mode(1000, true));
+    assert_eq!(modes.mouse_mode(), MouseMode::Button);
+    assert!(modes.apply_private_mode(1002, true));
+    assert_eq!(modes.mouse_mode(), MouseMode::Drag);
+    assert!(modes.apply_private_mode(1003, true));
+    assert_eq!(modes.mouse_mode(), MouseMode::Motion);
+
+    assert!(!modes.apply_private_mode(1000, false));
+    assert_eq!(modes.mouse_mode(), MouseMode::Motion);
+
+    assert!(modes.apply_private_mode(1003, false));
+    assert_eq!(modes.mouse_mode(), MouseMode::Off);
+}
+
+#[test]
+fn mouse_encoding_is_independent_of_reporting() {
+    let mut modes = TerminalModes::default();
+    assert_eq!(modes.mouse_encoding(), MouseEncoding::X10);
+
+    assert!(modes.apply_private_mode(1006, true));
+    assert_eq!(modes.mouse_encoding(), MouseEncoding::Sgr);
+    assert_eq!(modes.mouse_mode(), MouseMode::Off);
+
+    assert!(modes.apply_private_mode(1000, true));
+    assert_eq!(modes.mouse_encoding(), MouseEncoding::Sgr);
+
+    assert!(modes.apply_private_mode(1006, false));
+    assert_eq!(modes.mouse_encoding(), MouseEncoding::X10);
+    assert_eq!(modes.mouse_mode(), MouseMode::Button);
+}
+
+#[test]
+fn combined_private_parameters_apply_independently() {
+    let mut modes = TerminalModes::default();
+    for mode in [1, 2004, 1049] {
+        assert!(modes.apply_private_mode(mode, true));
+    }
+
+    assert!(modes.app_cursor());
+    assert!(modes.bracketed_paste());
+    assert!(modes.alternate_screen());
+}
+
+#[test]
+fn unknown_private_modes_are_ignored() {
+    let mut modes = TerminalModes::default();
+
+    assert!(!modes.apply_private_mode(25, true));
+    assert!(!modes.apply_private_mode(47, true));
+    assert!(!modes.apply_private_mode(0, true));
+    assert_eq!(modes, TerminalModes::default());
+}
+
+#[test]
+fn reapplying_the_same_mode_reports_no_change() {
+    let mut modes = TerminalModes::default();
+
+    assert!(!modes.apply_private_mode(1, false));
+    assert!(modes.apply_private_mode(1, true));
+    assert!(!modes.apply_private_mode(1, true));
+}
+
+#[test]
+fn reset_clears_every_tracked_mode() {
+    let mut modes = TerminalModes::default();
+    for mode in [1, 1003, 1006, 1007, 2004, 1049] {
+        assert!(modes.apply_private_mode(mode, true));
+    }
+    assert_ne!(modes, TerminalModes::default());
+
+    modes.reset();
+
+    assert_eq!(modes, TerminalModes::default());
+    assert!(!modes.app_cursor());
+    assert_eq!(modes.mouse_mode(), MouseMode::Off);
+    assert_eq!(modes.mouse_encoding(), MouseEncoding::X10);
+    assert!(!modes.bracketed_paste());
+    assert!(!modes.alternate_screen());
+    assert!(!modes.alternate_scroll());
 }

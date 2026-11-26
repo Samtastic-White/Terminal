@@ -9,13 +9,24 @@
 // wiring exists the unit tests are the only users in a non-test build.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use crate::domain::mouse::{MouseEncoding, MouseMode};
+
 const ESC: u8 = 0x1b;
 const DEL: u8 = 0x7f;
 
-/// Terminal modes that change how keys are encoded.
+/// Terminal modes that change how keys, mouse events and pastes are encoded.
+///
+/// The writer is the only producer: every parameter of a `CSI ? … h/l` goes
+/// through [`TerminalModes::apply_private_mode`], and encoders only read the
+/// values back. A screen switch does not clear unrelated modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TerminalModes {
     app_cursor: bool,
+    mouse_mode: MouseMode,
+    mouse_encoding: MouseEncoding,
+    bracketed_paste: bool,
+    alternate_screen: bool,
+    alternate_scroll: bool,
 }
 
 impl TerminalModes {
@@ -26,6 +37,66 @@ impl TerminalModes {
 
     pub fn set_app_cursor(&mut self, enabled: bool) {
         self.app_cursor = enabled;
+    }
+
+    /// Which pointer events the application asked to receive.
+    pub fn mouse_mode(self) -> MouseMode {
+        self.mouse_mode
+    }
+
+    /// X10 or SGR wire format, negotiated by `?1006`.
+    pub fn mouse_encoding(self) -> MouseEncoding {
+        self.mouse_encoding
+    }
+
+    /// `?2004`: paste must be framed by `ESC[200~` … `ESC[201~`.
+    pub fn bracketed_paste(self) -> bool {
+        self.bracketed_paste
+    }
+
+    /// `?1049`: the session shows the alternate screen.
+    pub fn alternate_screen(self) -> bool {
+        self.alternate_screen
+    }
+
+    /// `?1007`: the wheel falls back to arrow keys when reporting is off.
+    pub fn alternate_scroll(self) -> bool {
+        self.alternate_scroll
+    }
+
+    /// Applies one private mode and reports whether anything changed.
+    ///
+    /// Mouse reporting modes replace each other, and disabling one only clears
+    /// it when it is the active mode. Unknown modes are ignored.
+    pub fn apply_private_mode(&mut self, mode: u16, enabled: bool) -> bool {
+        let before = *self;
+        match mode {
+            1 => self.app_cursor = enabled,
+            9 => self.apply_mouse_mode(MouseMode::X10, enabled),
+            1000 => self.apply_mouse_mode(MouseMode::Button, enabled),
+            1002 => self.apply_mouse_mode(MouseMode::Drag, enabled),
+            1003 => self.apply_mouse_mode(MouseMode::Motion, enabled),
+            1006 => {
+                self.mouse_encoding = if enabled {
+                    MouseEncoding::Sgr
+                } else {
+                    MouseEncoding::X10
+                };
+            }
+            1007 => self.alternate_scroll = enabled,
+            2004 => self.bracketed_paste = enabled,
+            1049 => self.alternate_screen = enabled,
+            _ => return false,
+        }
+        *self != before
+    }
+
+    fn apply_mouse_mode(&mut self, mode: MouseMode, enabled: bool) {
+        if enabled {
+            self.mouse_mode = mode;
+        } else if self.mouse_mode == mode {
+            self.mouse_mode = MouseMode::Off;
+        }
     }
 
     /// Clears every tracked mode, as a terminal reset (`ESC c`) does.

@@ -19,6 +19,10 @@ use unicode_width::UnicodeWidthChar;
 pub const MAX_VISIBLE_LINES: usize = 28;
 /// Display cells one literal tab advances to its next stop.
 pub const TAB_CELLS: usize = 4;
+/// Hard caps for one paste written to the PTY (shared with the editor policy).
+pub const MAX_PTY_PASTE_BYTES: usize = 64 * 1024;
+/// Maximum number of lines a PTY paste may carry.
+pub const MAX_PTY_PASTE_LINES: usize = 512;
 
 /// Hard caps for the command buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +57,13 @@ pub struct InsertOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasteOutcome {
     pub inserted: bool,
+    pub dropped_bytes: usize,
+    pub dropped_lines: usize,
+}
+
+/// What [`cap_paste`] removed from an oversized PTY paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PasteTruncation {
     pub dropped_bytes: usize,
     pub dropped_lines: usize,
 }
@@ -257,6 +268,39 @@ pub fn sanitize_paste(text: &str) -> String {
         }
     }
     sanitized
+}
+
+/// Caps a paste destined for the PTY at [`MAX_PTY_PASTE_BYTES`] and
+/// [`MAX_PTY_PASTE_LINES`], cutting on a character boundary.
+///
+/// Returns the longest retained prefix and what was dropped; `dropped_lines`
+/// counts line breaks, so a `CRLF` pair counts once. A `CRLF` split by the byte
+/// cap is never left dangling. Callers sanitize first (`sanitize_paste`), which
+/// turns every line break into `LF`.
+pub fn cap_paste(text: &str) -> (&str, PasteTruncation) {
+    let mut end = 0;
+    let mut lines = 1;
+    for (index, ch) in text.char_indices() {
+        let next = index + ch.len_utf8();
+        if next > MAX_PTY_PASTE_BYTES || (ch == '\n' && lines == MAX_PTY_PASTE_LINES) {
+            break;
+        }
+        if ch == '\n' {
+            lines += 1;
+        }
+        end = next;
+    }
+    if text[end..].starts_with('\n') && text[..end].ends_with('\r') {
+        end -= 1;
+    }
+    let dropped = &text[end..];
+    (
+        &text[..end],
+        PasteTruncation {
+            dropped_bytes: dropped.len(),
+            dropped_lines: newline_count(dropped),
+        },
+    )
 }
 
 #[derive(Debug)]
